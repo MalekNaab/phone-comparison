@@ -1,0 +1,4 @@
+﻿node_modules/
+price-api/node_modules/
+price-api/.env
+.DS_Store

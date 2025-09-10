@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phone Price Compare</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="header">
+      <h1>Phone Price Compare</h1>
+      <p class="sub">Search any model — e.g. “iphone 16 pro max”, “galaxy s24 ultra”, “pixel 9 pro”, “oneplus 12”.</p>
+
+      <form class="search" @submit.prevent="search" @keydown.down.prevent="moveSel(1)" @keydown.up.prevent="moveSel(-1)" @keydown.enter.exact.prevent="enterFromKeyboard">
+        <div class="search-wrap">
+          <input
+            v-model.trim="query"
+            class="input"
+            type="text"
+            placeholder="Search phone model…"
+            autocomplete="off"
+            aria-label="Phone model"
+            @input="debouncedSuggest"
+            @focus="openSuggest = true"
+            @blur="onBlur"
+          />
+          <button class="btn" :disabled="loading">{{ loading ? 'Searching…' : 'Compare' }}</button>
+
+          <ul v-if="openSuggest && suggestions.length" class="suggest-box" role="listbox">
+            <li
+              v-for="(sug, i) in suggestions"
+              :key="sug.slug"
+              class="suggest-item"
+              :class="{ active: i === selIndex }"
+              @mousedown.prevent="pickSuggestion(sug)"
+            >
+              <span class="suggest-name">{{ sug.name }}</span>
+              <span class="suggest-aka" v-if="sug.aka?.length">aka: {{ sug.aka.join(', ') }}</span>
+            </li>
+          </ul>
+        </div>
+      </form>
+
+      <div class="toolbar" v-if="results.length">
+        <div class="toolbar-row">
+          <label class="select-wrap">
+            <span class="select-label">Sort by</span>
+            <select v-model="sortBy">
+              <option value="price">Price</option>
+              <option value="store">Store</option>
+              <option value="shipping">Shipping</option>
+            </select>
+          </label>
+          <label class="select-wrap">
+            <span class="select-label">Direction</span>
+            <select v-model="sortDir">
+              <option value="asc">Ascending</option>
+              <option value="desc">Descending</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">Showing {{ sortedResults.length }} offer(s) for “{{ lastSearched }}”.</p>
+      </div>
+    </header>
+
+    <main>
+      <p v-if="error" class="error">{{ error }}</p>
+
+      <p v-if="!loading && !results.length && lastSearched" class="empty">
+        No live offers found for “{{ lastSearched }}”.
+      </p>
+
+      <section class="grid" v-if="sortedResults.length">
+        <article class="card" v-for="offer in sortedResults" :key="offer.id">
+          <div class="image-wrap">
+            <img :src="offer.image || placeholderImage" :alt="`${offer.title || lastSearched} by ${offer.store}`" />
+          </div>
+          <div class="card-body">
+            <h2 class="card-title">
+              <span class="product">{{ offer.title || lastSearched }}</span>
+              <span class="brand">by {{ offer.store }}</span>
+              <span class="stock" :class="{ out: !offer.inStock }">
+                {{ offer.inStock ? 'In stock' : 'Out of stock' }}
+              </span>
+            </h2>
+            <p class="price">{{ formatGBP(offer.priceGBP) }}</p>
+            <p class="meta">
+              Shipping: <strong>{{ offer.shipping }}</strong>
+              <span class="dot">•</span>
+              Updated: {{ formatDate(offer.updatedAt || new Date().toISOString()) }}
+            </p>
+
+            <div class="btn-row">
+              <a class="btn btn-primary" :href="offer.url" target="_blank" rel="noopener">
+                Compare / View
+              </a>
+              <a v-if="offer.detailsUrl" class="btn btn-outline" :href="offer.detailsUrl" target="_blank" rel="noopener">
+                Details (API)
+              </a>
+            </div>
+
+            <div class="quick-links" v-if="offer.searchQuery">
+              <a v-for="link in buildRetailerLinks(offer.searchQuery)"
+                 :key="link.label"
+                 class="chip"
+                 :href="link.href"
+                 target="_blank"
+                 rel="noopener">
+                {{ link.label }}
+              </a>
+            </div>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <small>Live + boosted results for Apple, Samsung, Google, OnePlus, Xiaomi, Nothing, Motorola.</small>
+    </footer>
+  </div>
+
+  <script>
+    const { createApp } = Vue;
+
+    createApp({
+      data() {
+        return {
+          query: "",
+          results: [],
+          lastSearched: "",
+          loading: false,
+          error: "",
+          sortBy: "price",
+          sortDir: "asc",
+          placeholderImage:
+            "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=1200&q=60&auto=format&fit=crop",
+
+          openSuggest: false,
+          selIndex: -1,
+          suggestions: [],
+          altPicks: [],
+
+          // Expanded suggestions (UX only)
+          catalog: [
+            // iPhone 16/15
+            { name: "iPhone 16 Pro Max", slug: "iphone16promax", aka: ["16 Pro Max"] },
+            { name: "iPhone 16 Pro", slug: "iphone16pro", aka: ["16 Pro"] },
+            { name: "iPhone 16 Plus", slug: "iphone16plus", aka: ["16 Plus"] },
+            { name: "iPhone 16", slug: "iphone16", aka: [] },
+            { name: "iPhone 15 Pro Max", slug: "iphone15promax", aka: ["15 Pro Max"] },
+            { name: "iPhone 15 Pro", slug: "iphone15pro", aka: ["15 Pro"] },
+            { name: "iPhone 15 Plus", slug: "iphone15plus", aka: ["15 Plus"] },
+            { name: "iPhone 15", slug: "iphone15", aka: [] },
+
+            // Samsung S24/S25
+            { name: "Galaxy S24 Ultra", slug: "galaxys24ultra", aka: ["S24 Ultra"] },
+            { name: "Galaxy S24+", slug: "galaxys24plus", aka: ["S24 Plus","S24+"] },
+            { name: "Galaxy S24", slug: "galaxys24", aka: ["S24"] },
+            { name: "Galaxy S25 Ultra", slug: "galaxys25ultra", aka: ["S25 Ultra"] },
+            { name: "Galaxy S25", slug: "galaxys25", aka: ["S25"] },
+
+            // Pixels
+            { name: "Google Pixel 9 Pro", slug: "pixel9pro", aka: [] },
+            { name: "Google Pixel 9", slug: "pixel9", aka: [] },
+            { name: "Google Pixel 8 Pro", slug: "pixel8pro", aka: [] },
+            { name: "Google Pixel 8a", slug: "pixel8a", aka: ["Pixel 8 a"] },
+            { name: "Google Pixel 8", slug: "pixel8", aka: [] },
+
+            // Others
+            { name: "OnePlus 12", slug: "oneplus12", aka: [] },
+            { name: "OnePlus 12R", slug: "oneplus12r", aka: [] },
+            { name: "Xiaomi 14 Ultra", slug: "xiaomi14ultra", aka: [] },
+            { name: "Xiaomi 14", slug: "xiaomi14", aka: [] },
+            { name: "Nothing Phone (2a)", slug: "nothingphone2a", aka: ["Phone 2a"] },
+            { name: "Motorola Edge 50 Pro", slug: "edge50pro", aka: [] },
+            { name: "Motorola Razr 50", slug: "razr50", aka: [] }
+          ],
+
+          API_BASE: "http://localhost:8080",
+          API_KEY: "" // set if enabled on the server
+        };
+      },
+
+      computed: {
+        sortedResults() {
+          const arr = [...this.results];
+          const dir = this.sortDir === "desc" ? -1 : 1;
+          const keyFns = {
+            price: (o) => (o.priceGBP ?? Number.POSITIVE_INFINITY),
+            store: (o) => (o.store || "").toLowerCase(),
+            shipping: (o) => (o.shipping || "").toLowerCase()
+          };
+          const keyFn = keyFns[this.sortBy] || keyFns.price;
+          return arr.sort((a, b) => (keyFn(a) > keyFn(b) ? dir : keyFn(a) < keyFn(b) ? -dir : 0));
+        }
+      },
+
+      methods: {
+        async search() {
+          this.error = "";
+          const q = this.query.trim();
+          if (!q) { this.results = []; this.lastSearched = ""; return; }
+
+          this.loading = true;
+          this.openSuggest = false;
+
+          try {
+            const ranked = this.rankCatalog(q);
+            this.altPicks = ranked.slice(1, 4);
+
+            const url = this.API_BASE + "/api/search?" + new URLSearchParams({ query: q });
+            const ctrl = new AbortController();
+            const timeout = setTimeout(() => ctrl.abort(), 9000);
+
+            const res = await fetch(url, {
+              signal: ctrl.signal,
+              headers: this.API_KEY ? { "x-api-key": this.API_KEY } : {}
+            });
+            clearTimeout(timeout);
+
+            if (!res.ok) throw new Error("API error");
+            const data = await res.json();
+
+            this.results = (data && data.offers) ? data.offers : [];
+            if (!this.results.length) this.error = `No live offers found for “${q}”.`;
+            this.lastSearched = q;
+          } catch (e) {
+            console.error(e);
+            this.error = "Something went wrong. Please try again.";
+          } finally {
+            this.loading = false;
+          }
+        },
+
+        buildRetailerLinks(q) {
+          const s = encodeURIComponent(q);
+          return [
+            { label: "Amazon", href: `https://www.amazon.co.uk/s?k=${s}` },
+            { label: "eBay",   href: `https://www.ebay.co.uk/sch/i.html?_nkw=${s}` },
+            { label: "Argos",  href: `https://www.argos.co.uk/search/${s}/` },
+            { label: "Currys", href: `https://www.currys.co.uk/search?q=${s}` }
+          ];
+        },
+
+        // suggestions (UX only)
+        debouncedSuggest: debounce(function () {
+          const q = this.query.trim();
+          if (!q) { this.suggestions = []; this.selIndex = -1; return; }
+          const ranked = this.rankCatalog(q).slice(0, 8);
+          this.suggestions = ranked;
+          this.selIndex = ranked.length ? 0 : -1;
+          this.openSuggest = !!ranked.length;
+        }, 220),
+
+        pickSuggestion(item) {
+          this.query = item.name;
+          this.suggestions = [];
+          this.selIndex = -1;
+          this.openSuggest = false;
+          this.search();
+        },
+        moveSel(step) {
+          if (!this.openSuggest || !this.suggestions.length) return;
+          const n = this.suggestions.length;
+          this.selIndex = (this.selIndex + step + n) % n;
+        },
+        enterFromKeyboard() {
+          if (this.openSuggest && this.selIndex > -1) {
+            this.pickSuggestion(this.suggestions[this.selIndex]);
+          } else {
+            this.search();
+          }
+        },
+        onBlur() { setTimeout(() => (this.openSuggest = false), 120); },
+
+        // fuzzy suggestions
+        rankCatalog(q) {
+          const normQ = normalize(q);
+          const tokensQ = tokenize(normQ);
+          return this.catalog
+            .map((item) => {
+              const hay = [item.name, ...(item.aka || [])].map(normalize).join(" ");
+              const score = fuzzyScore(normQ, hay) * 0.7 + tokenOverlap(tokensQ, tokenize(hay)) * 0.3;
+              return { ...item, score };
+            })
+            .filter((x) => x.score > 0.15)
+            .sort((a, b) => b.score - a.score);
+        },
+
+        formatGBP(value) {
+          if (value === null || value === undefined || !isFinite(value)) return "—";
+          try { return new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(value); }
+          catch { return `£${Number(value).toFixed(2)}`; }
+        },
+        formatDate(iso) {
+          const d = new Date(iso);
+          return d.toLocaleDateString("en-GB", { year: "numeric", month: "short", day: "numeric" });
+        }
+      }
+    }).mount("#app");
+
+    // helpers
+    function debounce(fn, wait) { let t; return function (...a){ clearTimeout(t); t=setTimeout(() => fn.apply(this,a), wait); }; }
+    function normalize(s){ return String(s).toLowerCase().replace(/[^a-z0-9]+/g," ").trim(); }
+    function tokenize(s){ return normalize(s).split(" ").filter(Boolean); }
+    function bigrams(s){ const x=normalize(s); const arr=[]; for(let i=0;i<x.length-1;i++) arr.push(x.slice(i,i+2)); return arr; }
+    function diceCoeff(a,b){ if(!a.length||!b.length) return 0; const m=new Map(); a.forEach(g=>m.set(g,(m.get(g)||0)+1)); let inter=0; b.forEach(g=>{const c=m.get(g); if(c){inter++; m.set(g,c-1);} }); return (2*inter)/(a.length+b.length); }
+    function fuzzyScore(n,h){ if(!n||!h) return 0; if(h.includes(n)) return Math.min(1,0.6+n.length/Math.max(h.length,1)); const pref=h.startsWith(n)?0.25:0; const dice=diceCoeff(bigrams(n),bigrams(h)); return Math.min(1,dice*0.85+pref); }
+    function tokenOverlap(a,b){ if(!a.length||!b.length) return 0; const setB=new Set(b); let hit=0; for(const t of a) if(setB.has(t)) hit++; return hit/Math.max(a.length,b.length); }
+  </script>
+</body>
+</html>
